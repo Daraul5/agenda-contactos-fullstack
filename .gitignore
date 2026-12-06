@@ -1,0 +1,14 @@
+# Dependencias y build del frontend
+frontend/node_modules/
+frontend/dist/
+
+# Archivos subidos por los usuarios (se conservan las carpetas)
+backend/api/uploads/usuarios/*
+backend/api/uploads/contactos/*
+!backend/api/uploads/usuarios/.gitkeep
+!backend/api/uploads/contactos/.gitkeep
+
+# Configuración local
+.env
+.DS_Store
+*.log
