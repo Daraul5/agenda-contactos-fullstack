@@ -2,10 +2,8 @@ FROM php:8.3-apache
 
 # pdo_mysql para la base de datos y mod_rewrite para conservar el header
 # Authorization cuando Apache lo recibe a través de un proxy.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends libonig-dev \
-    && docker-php-ext-install pdo_mysql mbstring \
-    && rm -rf /var/lib/apt/lists/* \
+# mbstring y fileinfo ya vienen compilados en la imagen oficial de PHP.
+RUN docker-php-ext-install pdo_mysql \
     && a2enmod headers rewrite setenvif
 
 # El contrato permite fotos de hasta 5 MB. PHP trae 2 MB por defecto.
