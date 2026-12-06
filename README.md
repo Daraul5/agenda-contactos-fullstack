@@ -16,11 +16,15 @@ por lo que puede apuntarse a cualquier backend que respete el contrato sin recom
 - CRUD completo de contactos aislado por `usuario_id`.
 - Subida de imágenes JPG, PNG y WEBP (máximo 5 MB) con validación de extensión y MIME real.
 - URLs públicas absolutas para las imágenes, calculadas dinámicamente.
+- Almacenamiento de imágenes en disco (`filesystem`) o en la base de datos (`database`),
+  para hostings sin disco persistente.
 - Perfil editable: nombre de usuario, contraseña opcional y foto.
-- Búsqueda local por nombre, apellido, teléfono, correo o dirección.
+- Búsqueda combinada por todos los campos, sin distinguir mayúsculas, acentos ni orden
+  de las palabras.
 - Diseño responsive con Tailwind CSS 4.
 - Rutas protegidas con Navigation Guards de Vue Router.
 - Frontend preparado para GitHub Pages (`base: './'` + hash history).
+- Despliegue gratuito documentado: Render (Docker) + TiDB Cloud Starter + GitHub Pages.
 
 ---
 
@@ -30,9 +34,18 @@ por lo que puede apuntarse a cualquier backend que respete el contrato sin recom
 agenda-contactos-fullstack/
 ├── README.md
 ├── .gitignore
+├── render.yaml
+├── .github/
+│   └── workflows/
+│       └── deploy.yml
 ├── backend/
+│   ├── Dockerfile
+│   ├── docker-entrypoint.sh
+│   ├── .dockerignore
+│   ├── index.php
 │   ├── schema.sql
 │   └── api/
+│       ├── imagen.php
 │       ├── auth/
 │       │   ├── login.php
 │       │   ├── registrar.php
@@ -101,13 +114,17 @@ php -m | grep -Ei 'pdo|mysql|fileinfo'
 
 ## 1. Base de datos
 
-Importa el esquema (crea la base `agenda_contactos` y las tablas `usuarios` y `contactos`):
+Importa el esquema (crea la base `agenda_contactos` y las tablas `usuarios`,
+`contactos` e `imagenes`):
 
 ```bash
 mysql -u root -p < backend/schema.sql
 ```
 
 Si prefieres hacerlo desde phpMyAdmin, importa el archivo `backend/schema.sql`.
+
+> La tabla `imagenes` solo se usa cuando `IMAGE_STORAGE=database`. En modo
+> `filesystem` (por defecto) las fotos se guardan en `backend/api/uploads`.
 
 ---
 
@@ -134,6 +151,30 @@ export DB_USER=agenda_user
 export DB_PASS=una_clave_segura
 ```
 
+Variables adicionales:
+
+| Variable | Valores | Uso |
+| --- | --- | --- |
+| `DB_SSL` | `true` / `false` | Activa TLS hacia MySQL (TiDB Cloud lo exige) |
+| `DB_SSL_CA` | ruta al CA | Por defecto `/etc/ssl/certs/ca-certificates.crt` |
+| `DB_SSL_VERIFY` | `true` / `false` | Verifica el certificado del servidor |
+| `IMAGE_STORAGE` | `filesystem` / `database` | Dónde guardar las fotos |
+| `FORCE_HTTPS` | `true` / `false` | Fuerza URLs `https://` detrás de un proxy |
+| `APP_URL` | URL completa | Sobreescribe la URL base calculada (ej. `https://api.tudominio.com/api`) |
+
+Ejemplo para un MySQL gestionado con TLS y fotos en la base de datos:
+
+```bash
+export DB_HOST=gateway01.us-east-1.prod.aws.tidbcloud.com
+export DB_PORT=4000
+export DB_NAME=agenda_contactos
+export DB_USER=tu_usuario
+export DB_PASS=tu_password
+export DB_SSL=true
+export IMAGE_STORAGE=database
+export FORCE_HTTPS=true
+```
+
 ### 2.2 Servir la API
 
 **Opción A — Servidor integrado de PHP (desarrollo):**
@@ -154,15 +195,25 @@ La API queda en `http://localhost/backend/api`.
 Configura el `root` hacia la carpeta `backend` y pasa las peticiones `.php` a PHP-FPM.
 La API queda en `https://tu-dominio.com/api`.
 
-### 2.3 Permisos de subida
+**Opción D — Docker (Render):**
 
-El proceso de PHP debe poder escribir en:
+El repositorio incluye `backend/Dockerfile` y `render.yaml`. La imagen usa Apache +
+PHP 8.3, escucha en la variable `PORT` y conserva el header `Authorization`.
+Consulta la sección 5.3.
+
+### 2.3 Almacenamiento de imágenes
+
+Con el modo por defecto (`filesystem`), el proceso de PHP debe poder escribir en:
 
 ```bash
 chmod -R 775 backend/api/uploads
 # En Linux con Apache/PHP-FPM:
 sudo chown -R www-data:www-data backend/api/uploads
 ```
+
+Si el hosting no tiene disco persistente (por ejemplo, Render Free), usa
+`IMAGE_STORAGE=database`. Las fotos se guardan en la tabla `imagenes` y se sirven
+desde `backend/api/imagen.php`; no hace falta dar permisos a `uploads`.
 
 ### 2.4 Nota sobre el header `Authorization`
 
@@ -175,7 +226,7 @@ RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 ```
 
 El middleware `config/auth.php` ya contempla `getallheaders()`, `HTTP_AUTHORIZATION`
-y `REDIRECT_HTTP_AUTHORIZATION`.
+y `REDIRECT_HTTP_AUTHORIZATION`. La imagen Docker de Render ya aplica esta regla.
 
 ### 2.5 Prueba rápida con curl
 
@@ -273,8 +324,9 @@ Todas las respuestas son JSON con la forma `{ "success": boolean, ... }`.
 - Token inválido o expirado → HTTP `401` con
   `{"success":false,"message":"No autorizado o token expirado"}`.
 - Los contactos siempre se filtran por el `usuario_id` del token.
-- Las fotos se devuelven como URL pública absoluta
-  (`http(s)://host/.../api/uploads/contactos/archivo.png`).
+- Las fotos se devuelven como URL pública absoluta:
+  `http(s)://host/.../api/uploads/contactos/archivo.png` en modo `filesystem`, o
+  `http(s)://host/.../api/imagen.php?archivo=NOMBRE.png` en modo `database`.
 - En peticiones `FormData` el navegador establece el `Content-Type` con su `boundary`;
   el frontend nunca lo define manualmente.
 
@@ -287,9 +339,10 @@ El proyecto tiene dos partes que se despliegan por separado:
 | Parte | Qué necesita | Dónde puede vivir |
 | --- | --- | --- |
 | Frontend | Solo archivos estáticos | GitHub Pages (gratis) |
-| Backend | PHP 8+, MySQL y escritura en `uploads` | Hosting compartido, VPS o plataforma con Docker |
+| Backend | PHP 8+, MySQL y almacenamiento de fotos | Render (Docker) + TiDB Cloud |
 
-> GitHub Pages **no ejecuta PHP ni MySQL**. El backend debe estar en un hosting con PHP.
+> GitHub Pages **no ejecuta PHP ni MySQL**. El backend va en Render y la base de datos
+> MySQL compatible en TiDB Cloud. Ambos tienen planes gratuitos.
 
 ### 5.1 Crear el repositorio en GitHub
 
@@ -304,54 +357,120 @@ El proyecto tiene dos partes que se despliegan por separado:
 
    El repositorio local ya está inicializado con su primer commit.
 
-### 5.2 Publicar el backend (PHP + MySQL)
+### 5.2 Crear la base de datos gratuita en TiDB Cloud
 
-Opciones habituales:
+TiDB Cloud Starter es MySQL compatible y su plan gratuito incluye 5 GiB de
+almacenamiento y 50 millones de Request Units al mes. No tiene coste.
 
-- **Hosting compartido con cPanel/phpMyAdmin** (lo más sencillo para un proyecto académico).
-- **VPS** con Apache/Nginx + PHP-FPM + MySQL.
-- **Plataforma con Docker** (Railway, Render, Fly.io) con una base MySQL externa.
+1. Crea una cuenta en <https://tidbcloud.com> y entra en **Create Instance**.
+2. Elige **Starter** y la región más cercana a Render (por ejemplo, AWS `us-west-2`
+   si Render está en Oregon).
+3. Cuando esté lista, pulsa **Connect** → **Public** y genera una contraseña.
+   Guarda estos datos:
 
-Pasos generales:
+   | Dato | Ejemplo |
+   | --- | --- |
+   | Host | `gateway01.us-west-2.prod.aws.tidbcloud.com` |
+   | Puerto | `4000` |
+   | Usuario | `3Cq5...root` (incluye el prefijo) |
+   | Contraseña | la que generaste |
+   | Base de datos | `test` por defecto, o `agenda_contactos` |
 
-1. Crea la base de datos en el panel del hosting y anota:
-   host, puerto, nombre de la base, usuario y contraseña.
-2. Importa `backend/schema.sql`.
-   En hostings compartidos la base ya está creada y normalmente no tienes permiso para
-   `CREATE DATABASE`: importa solo los `CREATE TABLE` o elimina las dos primeras líneas
-   del script.
-3. Configura las credenciales. Puedes editar los valores por defecto de
-   `backend/api/config/database.php` o definir las variables de entorno
-   `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` y `DB_PASS`.
-4. Sube el contenido de `backend/` al hosting. La API debe quedar accesible en una URL
-   como `https://tudominio.com/backend/api`.
-5. Da permisos de escritura a `backend/api/uploads` (`755` o `775`).
-6. Comprueba en el navegador:
-   `https://tudominio.com/backend/api/auth/login.php` debe devolver un JSON de
-   “Método no permitido” al abrirlo con GET. Eso confirma que PHP responde.
-7. Si Apache no recibe el header `Authorization`, aplica el `.htaccess` de la sección 2.4.
-8. Usa **HTTPS** en el backend: GitHub Pages se sirve por HTTPS y el navegador bloquearía
-   una API HTTP por contenido mixto.
+4. Importa el esquema. Puedes usar el **SQL Editor** del panel de TiDB y pegar el
+   contenido de `backend/schema.sql`, o el cliente de MySQL:
 
-### 5.3 Publicar el frontend en GitHub Pages (automático)
+   ```bash
+   mysql -h TU_HOST -P 4000 -u TU_USUARIO -p \
+     --ssl-mode=VERIFY_IDENTITY < backend/schema.sql
+   ```
 
-El workflow `.github/workflows/deploy.yml` ya está incluido. Compila el frontend y
-publica `dist` en Pages en cada push a `main`.
+   Si el proveedor no permite `CREATE DATABASE`, crea la base desde el panel y ejecuta
+   solo los `CREATE TABLE` del archivo. La tabla `imagenes` es necesaria porque en
+   Render Free las fotos se guardan en la base de datos.
+
+5. Comprueba que existen las tablas `usuarios`, `contactos` e `imagenes`.
+
+> El endpoint público de TiDB permite todas las IPs por defecto. Si lo restringes,
+> permite las IPs de salida de Render o vuelve a **Allow all public connections**.
+
+> TiDB Starter escala a cero cuando está inactivo. La primera consulta después de un
+> rato puede tardar unos segundos; es normal.
+
+### 5.3 Publicar el backend en Render (gratis)
+
+El repositorio incluye `render.yaml`, que crea el servicio con Docker, plan Free,
+`rootDir: backend` y las variables necesarias.
+
+1. Entra en <https://dashboard.render.com>, pulsa **New → Blueprint** y conecta tu
+   repositorio de GitHub.
+2. Render detecta `render.yaml` y crea el servicio `agenda-contactos-api`.
+3. Te pedirá los valores marcados con `sync: false`:
+   - `DB_HOST`: host de TiDB.
+   - `DB_NAME`: `agenda_contactos` o `test`.
+   - `DB_USER`: usuario completo de TiDB (con prefijo).
+   - `DB_PASS`: contraseña de TiDB.
+4. El resto ya viene configurado:
+   - `DB_PORT=4000`
+   - `DB_SSL=true`
+   - `DB_SSL_VERIFY=true`
+   - `IMAGE_STORAGE=database`
+   - `FORCE_HTTPS=true`
+5. Pulsa **Apply** y espera a que termine el build. La URL será similar a:
+
+   ```text
+   https://agenda-contactos-api.onrender.com
+   ```
+
+   Si el nombre ya está ocupado, Render añadirá un sufijo; usa la URL real que muestra
+   el panel.
+
+6. Comprueba el backend:
+
+   ```bash
+   curl https://TU_SERVICIO.onrender.com/
+   # {"success":true,"message":"API de Agenda de Contactos","api":"/api"}
+
+   curl https://TU_SERVICIO.onrender.com/api/auth/login.php
+   # {"success":false,"message":"Método no permitido"}
+   ```
+
+7. Registra un usuario de prueba y comprueba que la foto se sirve como
+   `https://TU_SERVICIO.onrender.com/api/imagen.php?archivo=...`.
+
+**Límites del plan Free de Render:**
+
+- El servicio se duerme tras 15 minutos sin tráfico; la primera petición tarda ~1 minuto.
+- 750 horas de instancia al mes.
+- El sistema de archivos es efímero. Por eso `IMAGE_STORAGE=database` guarda las fotos
+  en TiDB y no en `uploads`.
+- Render puede reiniciar el servicio en cualquier momento.
+
+**Si prefieres disco persistente (plan de pago):** cambia el plan del servicio a uno
+pago, añade un disco montado en `/var/www/html/api/uploads` y define
+`IMAGE_STORAGE=filesystem`. El plan Free no permite discos.
+
+### 5.4 Publicar el frontend en GitHub Pages (automático)
+
+El workflow `.github/workflows/deploy.yml` compila el frontend y publica `dist` en
+Pages en cada push a `main`.
 
 1. En GitHub: **Settings → Pages → Source: GitHub Actions**.
-2. En **Settings → Secrets and variables → Actions → Variables**, crea la variable:
+2. En **Settings → Secrets and variables → Actions → Variables**, crea:
    - **Nombre:** `API_URL`
-   - **Valor:** `https://tudominio.com/backend/api`
-3. Haz push a `main` o ejecuta el workflow manualmente desde
+   - **Valor:** `https://TU_SERVICIO.onrender.com/api`
+3. Haz push a `main` o ejecuta el workflow desde
    **Actions → Deploy frontend to GitHub Pages → Run workflow**.
-4. La URL pública aparece en **Settings → Pages**
-   (`https://TU_USUARIO.github.io/TU_REPO/`).
+4. La URL pública aparece en **Settings → Pages**:
+   `https://TU_USUARIO.github.io/TU_REPO/`.
 
-El workflow escribe `API_URL` en `dist/config.json` durante el build, así que no hace
-falta cambiar `frontend/public/config.json` para producción. Para desarrollo local, ese
-archivo puede seguir apuntando a `http://127.0.0.1:8000/api`.
+El workflow escribe `API_URL` en `dist/config.json` durante el build. Para desarrollo
+local, `frontend/public/config.json` puede seguir apuntando a
+`http://127.0.0.1:8000/api`.
 
-### 5.4 Alternativa manual (sin GitHub Actions)
+> GitHub Pages sirve por HTTPS; `API_URL` debe ser HTTPS. Render proporciona TLS
+> automáticamente, así que no hay contenido mixto.
+
+### 5.5 Alternativa manual (sin GitHub Actions)
 
 1. Edita `frontend/public/config.json` con la URL pública **HTTPS** de tu backend.
 2. Compila:
@@ -375,8 +494,22 @@ archivo puede seguir apuntando a `http://127.0.0.1:8000/api`.
 
 4. En GitHub: **Settings → Pages → Source: Deploy from a branch → `gh-pages` / `root`**.
 
-> GitHub Pages solo aloja el frontend estático. El backend PHP + MySQL debe desplegarse
-> en un hosting con PHP (Apache/Nginx, hosting compartido, VPS, etc.).
+### 5.6 Alternativa: hosting compartido o VPS
+
+Si prefieres no usar Render:
+
+1. Crea la base de datos en el panel del hosting y anota host, puerto, nombre, usuario
+   y contraseña.
+2. Importa `backend/schema.sql`. Si no tienes permiso para `CREATE DATABASE`, crea la
+   base desde el panel e importa solo los `CREATE TABLE`.
+3. Configura `DB_*` y usa `IMAGE_STORAGE=filesystem` (con permisos de escritura en
+   `backend/api/uploads`) o `IMAGE_STORAGE=database` (sin permisos de disco).
+4. Sube el contenido de `backend/` al hosting. La API debe quedar en una URL como
+   `https://tudominio.com/backend/api`.
+5. Comprueba `https://tudominio.com/backend/api/auth/login.php` con GET: debe devolver
+   “Método no permitido”.
+6. Si Apache no recibe el header `Authorization`, aplica el `.htaccess` de la sección 2.4.
+7. Usa **HTTPS** en el backend para evitar contenido mixto en GitHub Pages.
 
 
 ---
@@ -389,7 +522,14 @@ archivo puede seguir apuntando a `http://127.0.0.1:8000/api`.
 - **Aislamiento:** toda consulta de contactos incluye `usuario_id = ?`.
 - **Subidas:** validación de extensión, MIME real con `finfo` y coherencia entre ambos;
   límite de 5 MB; nombres únicos con `uniqid()`.
-- **Limpieza:** al reemplazar o eliminar una imagen se borra el archivo anterior.
+- **Limpieza:** al reemplazar o eliminar una imagen se borra el archivo anterior o su
+  fila en la tabla `imagenes`.
+- **Imágenes en base de datos:** se guardan como `LONGBLOB` y se sirven desde
+  `api/imagen.php`, que valida el nombre, el MIME y usa `X-Content-Type-Options: nosniff`.
+- **TLS:** `DB_SSL` activa la conexión cifrada con MySQL gestionado (TiDB Cloud) y
+  `FORCE_HTTPS` garantiza URLs `https://` detrás del proxy de Render.
+- **Docker:** Apache escucha en la variable `PORT`, conserva el header `Authorization`
+  y no expone archivos fuera de `backend/`.
 - **Sanitización:** los textos de contacto se guardan con `htmlspecialchars()` según el
   contrato; el frontend decodifica las entidades solo para mostrarlas y Vue las vuelve
   a escapar al renderizar, evitando XSS.
@@ -403,13 +543,17 @@ archivo puede seguir apuntando a `http://127.0.0.1:8000/api`.
 
 | Problema | Causa probable | Solución |
 | --- | --- | --- |
-| `Error de conexión` | Credenciales o base incorrectas | Revisa las variables `DB_*` y que `schema.sql` esté importado |
-| `401 No autorizado o token expirado` | Token vencido, logout o header eliminado por Apache | Vuelve a iniciar sesión; aplica el `.htaccess` de la sección 2.4 |
+| `Error de conexión` | Credenciales, base o TLS incorrectos | Revisa `DB_*`; en TiDB usa `DB_PORT=4000` y `DB_SSL=true` |
+| `SSL connection error` en Render | El CA del sistema no coincide | Prueba `DB_SSL_VERIFY=false` (sigue cifrado) o define `DB_SSL_CA` con el certificado ISRG Root X1 |
+| `401 No autorizado o token expirado` | Token vencido, logout o header eliminado | Vuelve a iniciar sesión; en Apache aplica el `.htaccess` de la sección 2.4 |
 | `No se pudo cargar config.json` | `config.json` no existe en el build o la ruta es incorrecta | Verifica `frontend/public/config.json` y vuelve a compilar |
 | Error de CORS | Backend sin `cors.php` o URL equivocada | Confirma que todos los endpoints incluyen `config/cors.php` |
-| Las imágenes no cargan | `uploads` sin permisos o URL base mal calculada | Revisa permisos y que la API se sirva desde `.../api` |
+| Las imágenes no cargan | `IMAGE_STORAGE` no coincide con el almacenamiento o falta la tabla | Usa `filesystem` con permisos en `uploads`, o `database` con la tabla `imagenes` |
+| `404` al abrir una foto en modo database | La tabla `imagenes` está vacía o el archivo se borró | Importa `schema.sql` y vuelve a subir la foto |
 | `404` al recargar una ruta en producción | Se está usando history mode sin rewrites | El proyecto usa hash history (`/#/contactos`), no requiere rewrites |
-| Contenido mixto en GitHub Pages | API en HTTP | Usa HTTPS en el backend |
+| El servicio tarda ~1 minuto | Render Free se durmió por inactividad | Es normal; la siguiente petición lo despierta |
+| Contenido mixto en GitHub Pages | API en HTTP | Usa HTTPS en el backend (Render ya lo hace) |
+| `413` al subir una foto | Límite de PHP menor a 5 MB | Ajusta `upload_max_filesize` y `post_max_size` en PHP |
 
 ---
 
