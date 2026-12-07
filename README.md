@@ -403,7 +403,7 @@ El repositorio incluye `render.yaml`, que crea el servicio con Docker, plan Free
 
 1. Entra en <https://dashboard.render.com>, pulsa **New → Blueprint** y conecta tu
    repositorio de GitHub.
-2. Render detecta `render.yaml` y crea el servicio `agenda-contactos-api`.
+2. Render detecta `render.yaml` y crea el servicio `agenda-contactos-daraul`.
 3. Te pedirá los valores marcados con `sync: false`:
    - `DB_HOST`: host de TiDB.
    - `DB_NAME`: `agenda_contactos` o `test`.
@@ -418,7 +418,7 @@ El repositorio incluye `render.yaml`, que crea el servicio con Docker, plan Free
 5. Pulsa **Apply** y espera a que termine el build. La URL será similar a:
 
    ```text
-   https://agenda-contactos-api.onrender.com
+   https://agenda-contactos-daraul.onrender.com
    ```
 
    Si el nombre ya está ocupado, Render añadirá un sufijo; usa la URL real que muestra

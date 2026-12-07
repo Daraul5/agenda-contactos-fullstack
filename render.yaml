@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: agenda-contactos-api
+    name: agenda-contactos-daraul
     runtime: docker
     plan: free
     rootDir: backend
