@@ -1,530 +1,243 @@
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { getErrorMessage } from '../config/api'
-import {
-  actualizarContacto,
-  crearContacto,
-  obtenerContacto,
-} from '../services/contactService'
-import { decodificarContacto } from '../utils/texto'
+import { iniciarSesion } from '../services/authService'
+import { useAuthStore } from '../stores/auth'
 
 const route = useRoute()
 const router = useRouter()
-
-const esEdicion = computed(() => route.name === 'contacto-editar')
-const contactoId = computed(() => route.params.id)
+const auth = useAuthStore()
 
 const form = reactive({
-  nombre: '',
-  apellido: '',
-  telefono: '',
-  email: '',
-  direccion: '',
-  notas: '',
+  nombre_de_usuario: '',
+  password: '',
 })
-
-const inputFoto = ref(null)
-const archivoFoto = ref(null)
-const preview = ref('')
-const fotoActual = ref('')
-const fotoActualRota = ref(false)
-const arrastrandoFoto = ref(false)
 
 const cargando = ref(false)
-const guardando = ref(false)
 const error = ref('')
-const errorCarga = ref('')
+const mostrarPassword = ref(false)
 
-const TIPOS_PERMITIDOS = ['image/jpeg', 'image/png', 'image/webp']
-const EXTENSIONES_PERMITIDAS = ['jpg', 'jpeg', 'png', 'webp']
-const TAMANO_MAXIMO = 5 * 1024 * 1024
-
-const destinoCancelar = computed(() =>
-  esEdicion.value
-    ? { name: 'contacto-detalle', params: { id: contactoId.value } }
-    : { name: 'contactos' },
+const mensajeExito = computed(() =>
+  route.query.registered === '1'
+    ? 'Cuenta creada correctamente. Ya puedes iniciar sesión.'
+    : '',
 )
 
-const fotoVisible = computed(() => {
-  if (preview.value) return preview.value
-  if (fotoActual.value && !fotoActualRota.value) return fotoActual.value
-  return ''
-})
-
-function liberarPreview() {
-  if (preview.value) {
-    URL.revokeObjectURL(preview.value)
-    preview.value = ''
-  }
-}
-
-onUnmounted(liberarPreview)
-
-function validarImagen(archivo) {
-  const extension = archivo.name.split('.').pop()?.toLowerCase()
-
-  if (
-    !TIPOS_PERMITIDOS.includes(archivo.type) &&
-    !EXTENSIONES_PERMITIDAS.includes(extension)
-  ) {
-    return 'Formato no permitido. Usa una imagen JPG, PNG o WEBP.'
-  }
-
-  if (archivo.size > TAMANO_MAXIMO) {
-    return 'La imagen no puede superar los 5 MB.'
-  }
-
-  return ''
-}
-
-function procesarArchivo(archivo) {
-  error.value = ''
-
-  if (!archivo) {
-    quitarFoto()
-    return
-  }
-
-  const problema = validarImagen(archivo)
-  if (problema) {
-    error.value = problema
-    if (inputFoto.value) {
-      inputFoto.value.value = ''
-    }
-    return
-  }
-
-  liberarPreview()
-  fotoActualRota.value = false
-  archivoFoto.value = archivo
-  preview.value = URL.createObjectURL(archivo)
-}
-
-function seleccionarFoto(evento) {
-  const archivo = evento.target.files?.[0]
-  procesarArchivo(archivo)
-}
-
-function alSoltarFoto(evento) {
-  arrastrandoFoto.value = false
-  const archivo = evento.dataTransfer?.files?.[0]
-  if (archivo) {
-    procesarArchivo(archivo)
-  }
-}
-
-function quitarFoto() {
-  archivoFoto.value = null
-  liberarPreview()
-
-  if (inputFoto.value) {
-    inputFoto.value.value = ''
-  }
-}
-
-async function cargarContacto() {
-  if (!esEdicion.value) return
-
-  cargando.value = true
-  errorCarga.value = ''
-
-  try {
-    const respuesta = await obtenerContacto(contactoId.value)
-    const contacto = decodificarContacto(respuesta.data) || {}
-
-    form.nombre = contacto.nombre || ''
-    form.apellido = contacto.apellido || ''
-    form.telefono = contacto.telefono || ''
-    form.email = contacto.email || ''
-    form.direccion = contacto.direccion || ''
-    form.notas = contacto.notas || ''
-    fotoActual.value = contacto.foto || ''
-  } catch (e) {
-    errorCarga.value = getErrorMessage(e)
-  } finally {
-    cargando.value = false
-  }
-}
+const sesionExpirada = computed(() => route.query.expired === '1')
 
 async function enviar() {
   error.value = ''
 
-  if (!form.nombre.trim() || !form.telefono.trim()) {
-    error.value = 'El nombre y el teléfono son obligatorios.'
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+  const nombre = form.nombre_de_usuario.trim()
+
+  if (!nombre || !form.password) {
+    error.value = 'Escribe tu nombre de usuario y tu contraseña.'
     return
   }
 
-  if (!esEdicion.value && !archivoFoto.value) {
-    error.value = 'Debes seleccionar una foto para el nuevo contacto.'
-    window.scrollTo({ top: 0, behavior: 'smooth' })
-    return
-  }
-
-  const datos = new FormData()
-
-  if (esEdicion.value) {
-    datos.append('id', contactoId.value)
-  }
-
-  datos.append('nombre', form.nombre.trim())
-  datos.append('apellido', form.apellido.trim())
-  datos.append('telefono', form.telefono.trim())
-  datos.append('email', form.email.trim())
-  datos.append('direccion', form.direccion.trim())
-  datos.append('notas', form.notas.trim())
-
-  if (archivoFoto.value) {
-    datos.append('foto', archivoFoto.value)
-  }
-
-  guardando.value = true
+  cargando.value = true
 
   try {
-    const respuesta = esEdicion.value
-      ? await actualizarContacto(datos)
-      : await crearContacto(datos)
-
-    await router.push({
-      name: 'contactos',
-      query: {
-        msg:
-          respuesta.message ||
-          (esEdicion.value
-            ? 'Contacto actualizado correctamente'
-            : 'Contacto creado correctamente'),
-      },
+    const respuesta = await iniciarSesion({
+      nombre_de_usuario: nombre,
+      password: form.password,
     })
+
+    auth.setAuth(respuesta.token, respuesta.usuario)
+
+    const destino = route.query.redirect
+    if (typeof destino === 'string' && destino.startsWith('/')) {
+      await router.push(destino)
+    } else {
+      await router.push({ name: 'contactos' })
+    }
   } catch (e) {
     error.value = getErrorMessage(e)
-    window.scrollTo({ top: 0, behavior: 'smooth' })
   } finally {
-    guardando.value = false
+    cargando.value = false
   }
 }
-
-onMounted(cargarContacto)
 </script>
 
 <template>
-  <div class="mx-auto max-w-5xl px-4 py-8 sm:px-6 lg:py-10">
-    <!-- Navegación superior -->
-    <div class="mb-6 flex items-center justify-between">
-      <RouterLink
-        :to="{ name: 'contactos' }"
-        class="group inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
-      >
-        <svg
-          class="h-4 w-4 transition-transform group-hover:-translate-x-0.5"
-          fill="none"
-          viewBox="0 0 24 24"
-          stroke-width="2"
-          stroke="currentColor"
-          aria-hidden="true"
-        >
-          <path stroke-linecap="round" stroke-linejoin="round" d="M10.5 19.5 3 12m0 0 7.5-7.5M3 12h18" />
-        </svg>
-        Volver a contactos
-      </RouterLink>
-    </div>
+  <div class="grid min-h-screen lg:grid-cols-2">
+    <!-- Panel de marca -->
+    <aside
+      class="relative hidden overflow-hidden bg-slate-950 p-12 text-white lg:flex lg:flex-col lg:justify-between"
+    >
+      <div
+        class="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-indigo-600/30 blur-3xl"
+      />
+      <div
+        class="pointer-events-none absolute -bottom-32 -right-20 h-96 w-96 rounded-full bg-violet-600/20 blur-3xl"
+      />
 
-    <!-- Encabezado -->
-    <div class="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-      <div>
-        <span class="inline-flex items-center rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
-          {{ esEdicion ? 'Modo edición' : 'Nuevo registro' }}
-        </span>
-        <h1 class="mt-2 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-          {{ esEdicion ? 'Editar contacto' : 'Nuevo contacto' }}
-        </h1>
-        <p class="mt-1 text-sm text-slate-500">
-          {{
-            esEdicion
-              ? 'Actualiza los datos del contacto. La foto es opcional.'
-              : 'Completa la ficha del contacto. La foto es obligatoria para guardarlo.'
-          }}
-        </p>
-      </div>
-    </div>
-
-    <!-- Estado: Cargando (modo edición) -->
-    <div v-if="cargando" class="mt-8 grid gap-6 lg:grid-cols-[320px_1fr]">
-      <div class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm animate-pulse">
-        <div class="h-56 rounded-xl bg-slate-200" />
-        <div class="mt-4 h-9 rounded-xl bg-slate-100" />
-      </div>
-      <div class="space-y-5 overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm animate-pulse">
-        <div v-for="n in 5" :key="n" class="space-y-2">
-          <div class="h-3 w-24 rounded bg-slate-200" />
-          <div class="h-10 rounded-xl bg-slate-100" />
-        </div>
-      </div>
-    </div>
-
-    <!-- Estado: Error al cargar -->
-    <div v-else-if="errorCarga" class="mt-8 rounded-2xl border border-rose-200 bg-rose-50/70 p-6 text-center shadow-sm">
-      <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-rose-100 text-rose-600">
-        <svg class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m0 3.75h.008v.008H12v-.008ZM21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
-        </svg>
-      </div>
-      <h2 class="mt-3 text-base font-semibold text-slate-900">No se pudo cargar el contacto</h2>
-      <p class="mt-1 text-sm text-slate-600">{{ errorCarga }}</p>
-      <div class="mt-5 flex justify-center gap-3">
-        <button type="button" class="btn btn-primary" @click="cargarContacto">
-          Reintentar
-        </button>
-        <RouterLink :to="{ name: 'contactos' }" class="btn btn-secondary">
-          Volver a contactos
-        </RouterLink>
-      </div>
-    </div>
-
-    <!-- Formulario principal -->
-    <form v-else class="mt-8 grid items-start gap-6 lg:grid-cols-[320px_1fr]" @submit.prevent="enviar">
-      <!-- Columna izquierda: Foto del contacto -->
-      <section class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
-        <div class="flex items-center justify-between">
-          <h2 class="text-sm font-semibold text-slate-900">Foto del contacto</h2>
-          <span
-            v-if="!esEdicion"
-            class="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700"
+      <div class="relative flex items-center gap-3">
+        <span class="grid h-11 w-11 place-items-center rounded-2xl bg-indigo-600 shadow-lg">
+          <svg
+            class="h-6 w-6"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke-width="1.8"
+            stroke="currentColor"
+            aria-hidden="true"
           >
-            Obligatoria
-          </span>
-          <span
-            v-else
-            class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600"
-          >
-            Opcional
-          </span>
-        </div>
-
-        <p class="mt-1 text-xs text-slate-500">
-          {{
-            esEdicion
-              ? 'Sube una imagen nueva solo si deseas reemplazar la actual.'
-              : 'Formatos JPG, PNG o WEBP · Máximo 5 MB.'
-          }}
-        </p>
-
-        <!-- Zona de previsualización / drag & drop -->
-        <div
-          class="mt-4 overflow-hidden rounded-xl border-2 border-dashed transition"
-          :class="
-            arrastrandoFoto
-              ? 'border-indigo-500 bg-indigo-50/60'
-              : 'border-slate-200 bg-slate-50/70 hover:border-slate-300'
-          "
-          @dragover.prevent="arrastrandoFoto = true"
-          @dragleave.prevent="arrastrandoFoto = false"
-          @drop.prevent="alSoltarFoto"
-        >
-          <div v-if="fotoVisible" class="relative">
-            <img
-              :src="fotoVisible"
-              alt="Foto del contacto"
-              class="h-56 w-full object-cover"
-              @error="fotoActualRota = true"
+            <path
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              d="M15 19.128a9.38 9.38 0 0 0 2.625.372 9.337 9.337 0 0 0 4.121-.952 4.125 4.125 0 0 0-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 0 1 8.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0 1 11.964-3.07M12 6.375a3.375 3.375 0 1 1-6.75 0 3.375 3.375 0 0 1 6.75 0Zm8.25 2.25a2.625 2.625 0 1 1-5.25 0 2.625 2.625 0 0 1 5.25 0Z"
             />
-            <span
-              v-if="archivoFoto"
-              class="absolute bottom-2.5 left-2.5 rounded-lg bg-slate-900/75 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-xs"
-            >
-              Nueva imagen lista
-            </span>
-          </div>
+          </svg>
+        </span>
+        <span class="text-lg font-bold tracking-tight">Agenda de Contactos</span>
+      </div>
 
-          <button
-            v-else
-            type="button"
-            class="flex h-56 w-full flex-col items-center justify-center px-4 text-center text-slate-400 transition hover:text-slate-600"
-            @click="inputFoto?.click()"
-          >
-            <span class="grid h-12 w-12 place-items-center rounded-2xl bg-white text-indigo-500 shadow-xs ring-1 ring-slate-200/80">
-              <svg class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke-width="1.6" stroke="currentColor" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M6.827 6.175A2.31 2.31 0 0 1 5.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 0 0-1.134-.175 2.31 2.31 0 0 1-1.64-1.055l-.822-1.316a2.192 2.192 0 0 0-1.736-1.039 48.774 48.774 0 0 0-5.232 0 2.192 2.192 0 0 0-1.736 1.039l-.821 1.316Z" />
-                <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 12.75a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0Z" />
+      <div class="relative max-w-md">
+        <h2 class="text-4xl font-bold leading-tight tracking-tight">
+          Todas tus personas importantes,
+          <span class="text-indigo-400">en un solo lugar.</span>
+        </h2>
+        <p class="mt-5 text-base leading-relaxed text-slate-400">
+          Guarda teléfonos, correos, direcciones y notas. Tu agenda privada,
+          accesible desde cualquier dispositivo.
+        </p>
+
+        <ul class="mt-8 space-y-3 text-sm text-slate-300">
+          <li class="flex items-center gap-3">
+            <span class="grid h-6 w-6 place-items-center rounded-full bg-indigo-500/20 text-indigo-300">
+              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" />
               </svg>
             </span>
-            <p class="mt-3 text-xs font-semibold text-slate-700">
-              Haz clic o arrastra una foto aquí
-            </p>
-            <p class="mt-1 text-[11px] text-slate-400">
-              JPG, PNG o WEBP (hasta 5 MB)
-            </p>
-          </button>
+            Contactos aislados por usuario
+          </li>
+          <li class="flex items-center gap-3">
+            <span class="grid h-6 w-6 place-items-center rounded-full bg-indigo-500/20 text-indigo-300">
+              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" />
+              </svg>
+            </span>
+            Fotos de perfil y de contacto
+          </li>
+          <li class="flex items-center gap-3">
+            <span class="grid h-6 w-6 place-items-center rounded-full bg-indigo-500/20 text-indigo-300">
+              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" />
+              </svg>
+            </span>
+            Búsqueda instantánea en tu agenda
+          </li>
+        </ul>
+      </div>
+
+      <p class="relative text-xs text-slate-500">
+        Vue 3 · PHP · MySQL — Proyecto Full Stack
+      </p>
+    </aside>
+
+    <!-- Formulario -->
+    <section class="flex items-center justify-center px-4 py-12 sm:px-8">
+      <div class="w-full max-w-md">
+        <div class="mb-8 flex items-center gap-3 lg:hidden">
+          <span class="grid h-10 w-10 place-items-center rounded-xl bg-indigo-600 text-white shadow-sm">
+            <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 19.128a9.38 9.38 0 0 0 2.625.372 9.337 9.337 0 0 0 4.121-.952 4.125 4.125 0 0 0-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 0 1 8.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0 1 11.964-3.07M12 6.375a3.375 3.375 0 1 1-6.75 0 3.375 3.375 0 0 1 6.75 0Zm8.25 2.25a2.625 2.625 0 1 1-5.25 0 2.625 2.625 0 0 1 5.25 0Z" />
+            </svg>
+          </span>
+          <span class="font-bold tracking-tight text-slate-900">Agenda de Contactos</span>
         </div>
 
-        <!-- Nombre del archivo seleccionado -->
-        <p
-          v-if="archivoFoto"
-          class="mt-2.5 truncate rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700"
-          :title="archivoFoto.name"
-        >
-          {{ archivoFoto.name }}
+        <h1 class="text-3xl font-bold tracking-tight text-slate-900">
+          Iniciar sesión
+        </h1>
+        <p class="mt-2 text-sm text-slate-500">
+          Bienvenido de nuevo. Ingresa tus credenciales para continuar.
         </p>
 
-        <input
-          ref="inputFoto"
-          type="file"
-          accept="image/jpeg,image/png,image/webp"
-          class="sr-only"
-          @change="seleccionarFoto"
-        />
+        <div class="mt-6 space-y-3">
+          <div v-if="mensajeExito" class="alert alert-success">
+            <svg class="mt-0.5 h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
+            </svg>
+            <span>{{ mensajeExito }}</span>
+          </div>
 
-        <!-- Controles de imagen -->
-        <div class="mt-4 flex gap-2">
-          <button
-            type="button"
-            class="btn btn-secondary flex-1 justify-center px-3 py-2 text-xs font-semibold"
-            @click="inputFoto?.click()"
-          >
-            {{ fotoVisible ? 'Cambiar foto' : 'Elegir foto' }}
-          </button>
-          <button
-            v-if="archivoFoto"
-            type="button"
-            class="btn btn-ghost px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 hover:text-rose-700"
-            @click="quitarFoto"
-          >
-            Quitar
-          </button>
-        </div>
+          <div v-if="sesionExpirada" class="alert alert-info">
+            <svg class="mt-0.5 h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z" />
+            </svg>
+            <span>Tu sesión expiró. Vuelve a iniciar sesión.</span>
+          </div>
 
-        <p v-if="!esEdicion && !archivoFoto" class="mt-3 text-xs font-medium text-amber-600">
-          Selecciona una foto para poder crear el contacto.
-        </p>
-      </section>
-
-      <!-- Columna derecha: Datos del contacto -->
-      <section class="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
-        <div class="border-b border-slate-100 px-6 py-4">
-          <h2 class="text-sm font-semibold text-slate-900">Información general</h2>
-          <p class="text-xs text-slate-500">Los campos marcados con <span class="text-rose-500">*</span> son obligatorios.</p>
-        </div>
-
-        <div class="p-6">
-          <!-- Alerta de error -->
-          <div v-if="error" class="alert alert-error mb-6 flex items-start gap-2.5 rounded-xl text-sm" role="alert">
+          <div v-if="error" class="alert alert-error" role="alert">
             <svg class="mt-0.5 h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
               <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m0 3.75h.008v.008H12v-.008ZM21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
             </svg>
             <span>{{ error }}</span>
           </div>
-
-          <div class="grid gap-5 sm:grid-cols-2">
-            <div>
-              <label for="nombre" class="label text-xs font-semibold uppercase tracking-wide text-slate-600">
-                Nombre <span class="text-rose-500">*</span>
-              </label>
-              <input
-                id="nombre"
-                v-model="form.nombre"
-                type="text"
-                class="input mt-1.5 rounded-xl"
-                placeholder="María"
-                maxlength="100"
-                required
-              />
-            </div>
-
-            <div>
-              <label for="apellido" class="label text-xs font-semibold uppercase tracking-wide text-slate-600">
-                Apellido
-              </label>
-              <input
-                id="apellido"
-                v-model="form.apellido"
-                type="text"
-                class="input mt-1.5 rounded-xl"
-                placeholder="García"
-                maxlength="100"
-              />
-            </div>
-
-            <div>
-              <label for="telefono" class="label text-xs font-semibold uppercase tracking-wide text-slate-600">
-                Teléfono <span class="text-rose-500">*</span>
-              </label>
-              <input
-                id="telefono"
-                v-model="form.telefono"
-                type="tel"
-                class="input mt-1.5 rounded-xl"
-                placeholder="+52 961 123 4567"
-                maxlength="20"
-                required
-              />
-            </div>
-
-            <div>
-              <label for="email" class="label text-xs font-semibold uppercase tracking-wide text-slate-600">
-                Correo electrónico
-              </label>
-              <input
-                id="email"
-                v-model="form.email"
-                type="email"
-                class="input mt-1.5 rounded-xl"
-                placeholder="maria@ejemplo.com"
-                maxlength="120"
-              />
-            </div>
-
-            <div class="sm:col-span-2">
-              <label for="direccion" class="label text-xs font-semibold uppercase tracking-wide text-slate-600">
-                Dirección
-              </label>
-              <input
-                id="direccion"
-                v-model="form.direccion"
-                type="text"
-                class="input mt-1.5 rounded-xl"
-                placeholder="Calle, número, colonia o ciudad"
-                maxlength="255"
-              />
-            </div>
-
-            <div class="sm:col-span-2">
-              <div class="flex items-center justify-between">
-                <label for="notas" class="label text-xs font-semibold uppercase tracking-wide text-slate-600">
-                  Notas
-                </label>
-                <span class="text-[11px] text-slate-400">
-                  {{ form.notas.length }} caracteres
-                </span>
-              </div>
-              <textarea
-                id="notas"
-                v-model="form.notas"
-                rows="4"
-                class="input mt-1.5 rounded-xl resize-y"
-                placeholder="Información adicional, cumpleaños, preferencias o recordatorios…"
-              />
-            </div>
-          </div>
-
-          <!-- Acciones del formulario -->
-          <div class="mt-7 flex flex-col-reverse gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:items-center sm:justify-end">
-            <RouterLink :to="destinoCancelar" class="btn btn-secondary justify-center rounded-xl">
-              Cancelar
-            </RouterLink>
-            <button
-              type="submit"
-              class="btn btn-primary inline-flex items-center justify-center gap-2 rounded-xl shadow-xs"
-              :disabled="guardando"
-            >
-              <svg v-if="guardando" class="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
-                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 0 1 8-8v4a4 4 0 0 0-4 4H4Z" />
-              </svg>
-              {{ guardando ? 'Guardando…' : esEdicion ? 'Guardar cambios' : 'Crear contacto' }}
-            </button>
-          </div>
         </div>
-      </section>
-    </form>
+
+        <form class="mt-6 space-y-5" @submit.prevent="enviar">
+          <div>
+            <label for="nombre_de_usuario" class="label">Nombre de usuario</label>
+            <input
+              id="nombre_de_usuario"
+              v-model="form.nombre_de_usuario"
+              type="text"
+              class="input"
+              autocomplete="username"
+              placeholder="tu_usuario"
+              maxlength="50"
+              required
+            />
+          </div>
+
+          <div>
+            <label for="password" class="label">Contraseña</label>
+            <div class="relative">
+              <input
+                id="password"
+                v-model="form.password"
+                :type="mostrarPassword ? 'text' : 'password'"
+                class="input pr-12"
+                autocomplete="current-password"
+                placeholder="••••••••"
+                required
+              />
+              <button
+                type="button"
+                class="absolute inset-y-0 right-0 grid w-11 place-items-center text-slate-400 transition hover:text-slate-600"
+                :aria-label="mostrarPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'"
+                @click="mostrarPassword = !mostrarPassword"
+              >
+                <svg v-if="!mostrarPassword" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M2.036 12.322a1.012 1.012 0 0 1 0-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178Z" />
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z" />
+                </svg>
+                <svg v-else class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M3.98 8.223A10.477 10.477 0 0 0 1.934 12C3.226 16.338 7.244 19.5 12 19.5c.993 0 1.953-.138 2.863-.395M6.228 6.228A10.451 10.451 0 0 1 12 4.5c4.756 0 8.773 3.162 10.065 7.498a10.522 10.522 0 0 1-4.293 5.774M6.228 6.228 3 3m3.228 3.228 3.65 3.65m7.894 7.894L21 21m-3.228-3.228-3.65-3.65m0 0a3 3 0 1 0-4.243-4.243m4.242 4.242L9.88 9.88" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <button type="submit" class="btn btn-primary w-full py-3" :disabled="cargando">
+            <svg v-if="cargando" class="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
+              <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 0 1 8-8v4a4 4 0 0 0-4 4H4Z" />
+            </svg>
+            {{ cargando ? 'Ingresando…' : 'Iniciar sesión' }}
+          </button>
+        </form>
+
+        <p class="mt-6 text-center text-sm text-slate-500">
+          ¿No tienes una cuenta?
+          <RouterLink :to="{ name: 'registro' }" class="font-semibold text-indigo-600 hover:text-indigo-700">
+            Regístrate gratis
+          </RouterLink>
+        </p>
+      </div>
+    </section>
   </div>
 </template>
