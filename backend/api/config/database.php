@@ -7,18 +7,20 @@
  * DB_SSL_VERIFY, IMAGE_STORAGE, FORCE_HTTPS y APP_URL.
  */
 
-$DB_HOST = getenv('DB_HOST') ?: '127.0.0.1';
-$DB_PORT = getenv('DB_PORT') ?: '3306';
-$DB_NAME = getenv('DB_NAME') ?: 'agenda_contactos';
-$DB_USER = getenv('DB_USER') ?: 'root';
+// trim() evita fallos si el panel de hosting añade espacios al copiar/pegar.
+$DB_HOST = trim((string) (getenv('DB_HOST') ?: '127.0.0.1'));
+$DB_PORT = trim((string) (getenv('DB_PORT') ?: '3306'));
+$DB_NAME = trim((string) (getenv('DB_NAME') ?: 'agenda_contactos'));
+$DB_USER = trim((string) (getenv('DB_USER') ?: 'root'));
 $DB_PASS = getenv('DB_PASS');
 if ($DB_PASS === false) {
     $DB_PASS = '';
 }
+$DB_PASS = trim((string) $DB_PASS);
 
-$DB_SSL = filter_var(getenv('DB_SSL') ?: 'false', FILTER_VALIDATE_BOOLEAN);
-$DB_SSL_CA = getenv('DB_SSL_CA') ?: '';
-$DB_SSL_VERIFY = filter_var(getenv('DB_SSL_VERIFY') ?: 'true', FILTER_VALIDATE_BOOLEAN);
+$DB_SSL = filter_var(trim((string) (getenv('DB_SSL') ?: 'false')), FILTER_VALIDATE_BOOLEAN);
+$DB_SSL_CA = trim((string) (getenv('DB_SSL_CA') ?: ''));
+$DB_SSL_VERIFY = filter_var(trim((string) (getenv('DB_SSL_VERIFY') ?: 'true')), FILTER_VALIDATE_BOOLEAN);
 
 try {
     $dsn = "mysql:host={$DB_HOST};port={$DB_PORT};dbname={$DB_NAME};charset=utf8mb4";
